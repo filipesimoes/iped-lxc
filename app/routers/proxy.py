@@ -1,11 +1,12 @@
 import logging
 from typing import Optional
-from fastapi import APIRouter, HTTPException, Request, status, Path, Query
+from fastapi import APIRouter, Body, HTTPException, Request, status, Path, Query
 from fastapi.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
 import httpx
 from app.config import settings
 from app.redis_state import get_session, refresh_session
+from app.schemas import DocsV2Request, SearchV2Request
 
 logger = logging.getLogger(__name__)
 
@@ -221,7 +222,20 @@ async def get_document_text(
     return await _forward_request(token, f"sources/{sourceID}/docs/{doc_id}/text", request, override_accept="*/*")
 
 
-@router.get("/{token}/search", summary="Search documents")
+@router.get("/{token}/sources/{sourceID}/docs/{doc_id}/thumb", summary="Stream document thumbnail")
+async def get_document_thumb(
+    request: Request,
+    token: str = Path(..., description="The session token for the container instance"),
+    sourceID: str = Path(..., description="The ID of the forensic source"),
+    doc_id: str = Path(..., description="The document unique identifier")
+):
+    """
+    Downloads or streams the JPEG thumbnail of the specified document.
+    """
+    return await _forward_request(token, f"sources/{sourceID}/docs/{doc_id}/thumb", request, override_accept="*/*")
+
+
+@router.get("/{token}/search", summary="Search documents (v1)")
 async def search(
     request: Request,
     token: str = Path(..., description="The session token for the container instance"),
@@ -230,6 +244,68 @@ async def search(
     sort: Optional[str] = Query(None, description="Sort parameter (comma-separated fields, prefix with '-' for descending)")
 ):
     """
-    Executes a search query against index documents, with optional source filtering and sorting.
+    Executes a v1 search query against index documents, with optional source filtering and sorting.
     """
     return await _forward_request(token, "search", request)
+
+
+# --- IPED Web API v2 Endpoints ---
+
+@router.post("/{token}/v2/search", summary="Paginated top-K search (v2)")
+async def search_v2(
+    request: Request,
+    token: str = Path(..., description="The session token for the container instance"),
+    payload: Optional[SearchV2Request] = Body(default=None, description="Search parameters")
+):
+    """
+    Top-K search across loaded cases with structured filters, sorting, cursor pagination, and selective field projection.
+    """
+    return await _forward_request(token, "v2/search", request)
+
+
+@router.post("/{token}/v2/docs", summary="Multi-case batch document retrieval (v2)")
+async def get_docs_v2(
+    request: Request,
+    token: str = Path(..., description="The session token for the container instance"),
+    payload: DocsV2Request = Body(..., description="Batch document references and fields to project")
+):
+    """
+    Multi-case batch document retrieval with DocValues-first selective field projection.
+    """
+    return await _forward_request(token, "v2/docs", request)
+
+
+@router.get("/{token}/v2/schema/fields", summary="Discover consolidated field schema (v2)")
+async def get_schema_fields_v2(
+    request: Request,
+    token: str = Path(..., description="The session token for the container instance"),
+    sourceID: Optional[str] = Query(None, description="Optional sourceID to restrict schema inspection to a single case")
+):
+    """
+    Discovers the consolidated field schema across loaded cases or a single source.
+    """
+    return await _forward_request(token, "v2/schema/fields", request)
+
+
+@router.get("/{token}/v2/categories/tree", summary="Get hierarchical category tree (v2)")
+async def get_categories_tree_v2(
+    request: Request,
+    token: str = Path(..., description="The session token for the container instance"),
+    sourceID: Optional[str] = Query(None, description="Optional sourceID to return category tree for a single case")
+):
+    """
+    Returns the hierarchical category tree with precomputed item counts.
+    """
+    return await _forward_request(token, "v2/categories/tree", request)
+
+
+@router.get("/{token}/v2/stats", summary="Get aggregated case statistics (v2)")
+async def get_stats_v2(
+    request: Request,
+    token: str = Path(..., description="The session token for the container instance"),
+    topCategories: Optional[int] = Query(None, description="Maximum number of top leaf categories to return (default 10)")
+):
+    """
+    Returns aggregated statistics and metadata for all loaded cases.
+    """
+    return await _forward_request(token, "v2/stats", request)

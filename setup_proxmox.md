@@ -70,7 +70,12 @@ if [ ! -f "$CONFIG_FILE" ]; then
     exit 1
 fi
 
-exec java -jar /opt/IPED/iped/iped-4.4.0-forked-1.1.0/lib/iped-webapi.jar --ip=127.0.0.1 --port=8080 --sources="file://${CONFIG_FILE}"
+exec java -jar /opt/IPED/iped/iped-4.4.0-forked-1.4.0/lib/iped-webapi.jar \
+  --ip=127.0.0.1 \
+  --port=8080 \
+  --sources="file://${CONFIG_FILE}" \
+  --api-token="${IPED_API_TOKEN}" \
+  --read-only
 ```
 ```bash
 chmod +x /opt/IPED/iped/start-iped.sh
@@ -98,9 +103,9 @@ systemctl daemon-reload && systemctl enable --now iped-api.service
 
 ---
 
-## 4. Nginx Reverse Proxy with API Key Authentication
+## 4. Nginx Reverse Proxy
 
-Configure Nginx inside the container to listen externally, authenticate requests with an `X-API-Key` header, and forward them to the IPED API on `127.0.0.1`.
+Configure Nginx inside the container to listen externally on port `80` and transparently forward requests (including the `Authorization: Bearer` header) to the IPED Web API bound to `127.0.0.1:8080`. Authentication (`--api-token`) and read-only enforcement (`--read-only`) are handled natively by IPED.
 
 ### Step 1: Install Nginx
 ```bash
@@ -117,16 +122,13 @@ server {
     server_name _;
 
     location / {
-        if ($http_x_api_key != "SUA_CHAVE_SUPER_SEGURA") {
-            return 403 "Acesso Negado: Chave de API invalida ou ausente.\n";
-        }
-
         proxy_pass http://127.0.0.1:8080;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        
+        proxy_set_header Authorization $http_authorization;
+
         proxy_read_timeout 600s;
         proxy_connect_timeout 600s;
         proxy_send_timeout 600s;
@@ -162,5 +164,5 @@ nginx -t && systemctl restart nginx
    ```
 
 3. **Authentication Handshake**:
-   * **Boot Verification**: The wrapper's background Celery task starts the container and obtains its IP. It then polls the container's `/sources` endpoint through Nginx (on port `80`) using the provided `iped_api_key` in the `X-API-Key` header.
-   * **Proxy Handshake**: External clients authenticate against the wrapper using the wrapper's own `API_KEY`. The wrapper validates it, retrieves the session's specific `iped_api_key` from Redis, and automatically injects it as `X-API-Key` before forwarding the request to the container.
+   * **Boot Verification**: The wrapper's background Celery task starts the container and obtains its IP. It then polls the container's `/sources` endpoint through Nginx (on port `80`) using the provided `iped_api_key` in the `Authorization: Bearer <iped_api_key>` header. If IPED responds with `401 Unauthorized`, provisioning fails fast without retrying.
+   * **Proxy Handshake**: External clients authenticate against the wrapper using the wrapper's own `API_KEY` (`X-API-Key`). The wrapper validates it, strips client auth headers, retrieves the session's specific `iped_api_key` from Redis, and automatically injects `Authorization: Bearer <iped_api_key>` before forwarding requests to the container (except for public health endpoints `/health` and `/v2/health`).

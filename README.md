@@ -145,8 +145,25 @@ sudo ./setup_wrapper_lxc.sh
 - `GET /v1/instances/status/{session_id}`: Polls container boot verification and IPED API readiness status.
 - `POST /v1/instances/stop/{session_id}`: Manually terminates a session and requests container shutdown in Proxmox.
 
-### 🔄 Reverse Proxy Routing (`/proxy`)
-- `ALL /proxy/{session_id}/{path}`: Transparently forwards incoming HTTP requests to the IPED API instance running inside the LXC container assigned to `session_id`.
+### 🔄 Reverse Proxy Routing (`/proxy/{token}`)
+All proxy routes automatically validate the session token, refresh the sliding TTL, strip external auth headers, and inject `Authorization: Bearer <iped_api_key>` (except public health endpoints).
+
+**IPED Web API v2 (Recommended):**
+- `GET /proxy/{token}/v2/health`: Service health and runtime status (public).
+- `POST /proxy/{token}/v2/search`: Paginated top-K search with structured filters, sorting, cursor pagination, and selective field projection.
+- `POST /proxy/{token}/v2/docs`: Multi-case batch document retrieval with DocValues-first field projection.
+- `GET /proxy/{token}/v2/schema/fields`: Consolidated field schema discovery (`?sourceID=`).
+- `GET /proxy/{token}/v2/categories/tree`: Hierarchical category tree with precomputed item counts (`?sourceID=`).
+- `GET /proxy/{token}/v2/stats`: Aggregated case statistics and top leaf categories (`?topCategories=10`).
+
+**IPED Web API v1 (Backward Compatibility & Media Streaming):**
+- `GET /proxy/{token}/health`: Health check alias (public).
+- `GET /proxy/{token}/sources`: List forensic sources.
+- `GET /proxy/{token}/sources/{sourceID}/docs/{doc_id}`: Get document metadata/properties.
+- `GET /proxy/{token}/sources/{sourceID}/docs/{doc_id}/content`: Stream raw binary document content.
+- `GET /proxy/{token}/sources/{sourceID}/docs/{doc_id}/text`: Stream extracted text content.
+- `GET /proxy/{token}/sources/{sourceID}/docs/{doc_id}/thumb`: Stream document JPEG thumbnail.
+- `GET /proxy/{token}/search`: Legacy v1 search.
 
 ---
 
