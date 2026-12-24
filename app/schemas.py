@@ -9,7 +9,7 @@ class InstanceStart(BaseModel):
     )
     iped_api_key: str = Field(
         ...,
-        description="The API Key required by Nginx inside this container instance."
+        description="The API Key/Bearer token required by the internal IPED API inside this container instance."
     )
     proxmox_node: str = Field(
         ...,

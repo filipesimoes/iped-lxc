@@ -1,7 +1,8 @@
 import logging
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Request, status, Path, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
+from starlette.background import BackgroundTask
 import httpx
 from app.config import settings
 from app.redis_state import get_session, refresh_session
@@ -10,9 +11,19 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+EXCLUDED_REQUEST_HEADERS = {"host", "content-length", "x-api-key", "authorization"}
+PUBLIC_IPED_GET_PATHS = {"health", "v2/health"}
+
 # Shared long-lived async HTTP client to prevent port/socket exhaustion
 # Timeout is set to 10 minutes (600s) to allow long-running forensic operations
 http_client = httpx.AsyncClient(timeout=600.0)
+
+
+def _is_public_iped_request(method: str, path: str) -> bool:
+    normalized_method = method.upper()
+    if normalized_method == "OPTIONS":
+        return True
+    return normalized_method == "GET" and path.strip("/") in PUBLIC_IPED_GET_PATHS
 
 
 async def _forward_request(
@@ -20,7 +31,7 @@ async def _forward_request(
     path: str,
     request: Request,
     override_accept: Optional[str] = None
-) -> StreamingResponse:
+) -> Response:
     """
     Validates token, refreshes session TTL (sliding window), 
     and proxies requests to the target LXC container IPED instance.
@@ -54,20 +65,22 @@ async def _forward_request(
         
     logger.info(f"Proxying request: {request.method} /{path} -> {destination_url}")
     
-    # 4. Read the incoming request headers and filter out control fields
+    # 4. Read the incoming request headers and filter out control/auth fields
     # Host header must be omitted to let HTTPX generate the correct one for the target
     # Content-Length is omitted because HTTPX will calculate it based on the parsed body
+    # X-API-Key and Authorization from the external client must never leak to the IPED container
     headers = {
         k: v for k, v in request.headers.items() 
-        if k.lower() not in ["host", "content-length", "x-api-key"]
+        if k.lower() not in EXCLUDED_REQUEST_HEADERS
     }
     if override_accept:
         headers = {k: v for k, v in headers.items() if k.lower() != "accept"}
         headers["Accept"] = override_accept
         
+    is_public_request = _is_public_iped_request(request.method, path)
     iped_api_key = session.get("iped_api_key")
-    if iped_api_key:
-        headers["X-API-Key"] = iped_api_key
+    if not is_public_request and iped_api_key:
+        headers["Authorization"] = f"Bearer {iped_api_key}"
 
 
     
@@ -98,21 +111,63 @@ async def _forward_request(
             detail=f"Bad Gateway: Failed to forward request. {e}"
         )
         
-    # 8. Return StreamingResponse
-    # Content-Length is filtered out from response because Uvicorn uses chunked transfer
-    # encoding for StreamingResponse, and Content-Length presence causes parser issues.
-    # Connection is filtered out to let uvicorn negotiate connection lifecycle.
+    # 8. Preserve 401 Unauthorized responses cleanly without exposing credentials in logs
     response_headers = {
         k: v for k, v in proxy_response.headers.items()
         if k.lower() not in ["content-length", "connection"]
     }
-    
+
+    if proxy_response.status_code == status.HTTP_401_UNAUTHORIZED:
+        body_bytes = await proxy_response.aread()
+        await proxy_response.aclose()
+        if not any(k.lower() == "www-authenticate" for k in response_headers):
+            response_headers["WWW-Authenticate"] = "Bearer"
+        logger.warning(
+            "Upstream IPED API returned 401 Unauthorized for %s /%s (VMID: %s).",
+            request.method,
+            path,
+            session.get("vmid"),
+        )
+        return Response(
+            content=body_bytes,
+            status_code=proxy_response.status_code,
+            headers=response_headers,
+            media_type=proxy_response.headers.get("content-type"),
+        )
+
+    # 9. Return StreamingResponse
+    # Content-Length is filtered out from response because Uvicorn uses chunked transfer
+    # encoding for StreamingResponse, and Content-Length presence causes parser issues.
+    # Connection is filtered out to let uvicorn negotiate connection lifecycle.
     return StreamingResponse(
         proxy_response.aiter_raw(),
         status_code=proxy_response.status_code,
         headers=response_headers,
-        media_type=proxy_response.headers.get("content-type")
+        media_type=proxy_response.headers.get("content-type"),
+        background=BackgroundTask(proxy_response.aclose),
     )
+
+
+@router.get("/{token}/health", summary="Check IPED API v1 health")
+async def get_health(
+    request: Request,
+    token: str = Path(..., description="The session token for the container instance")
+):
+    """
+    Checks the health status of the IPED API v1 endpoint inside the container.
+    """
+    return await _forward_request(token, "health", request)
+
+
+@router.get("/{token}/v2/health", summary="Check IPED API v2 health")
+async def get_v2_health(
+    request: Request,
+    token: str = Path(..., description="The session token for the container instance")
+):
+    """
+    Checks the health status of the IPED API v2 endpoint inside the container.
+    """
+    return await _forward_request(token, "v2/health", request)
 
 
 @router.get("/{token}/sources", summary="Retrieve all forensic sources")

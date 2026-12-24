@@ -15,7 +15,7 @@ Via a unified REST API, external client systems can provision IPED LXC container
 ## ✨ Features
 
 - **On-Demand Orchestration (`/v1/instances`)**: Spawns pre-configured LXC containers in Proxmox VE, waits for network IP acquisition, and validates service readiness.
-- **Transparent Reverse Proxy Routing (`/proxy/{session_id}/{path}`)**: Dynamically routes incoming HTTP requests to the target container's IPED Web API, automatically injecting container-specific authentication credentials (`X-API-Key`).
+- **Transparent Reverse Proxy Routing (`/proxy/{session_id}/{path}`)**: Dynamically routes incoming HTTP requests to the target container's IPED Web API, automatically injecting container-specific authentication credentials (`Authorization: Bearer`).
 - **Automatic Session & TTL Management**: Enforces inactivity timeouts (e.g., 2 hours) using Redis Keyspace Expiration events (`notify-keyspace-events "Ex"`) to automatically terminate idle LXC containers.
 - **Development & Testing Mode (`MOCK_MODE`)**: Built-in mock engine that allows local development and unit testing without requiring a live Proxmox VE cluster.
 - **Asynchronous Task Processing**: Powered by Celery workers to handle background container boot polling, health verifications, and graceful container shutdowns.

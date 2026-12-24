@@ -15,6 +15,16 @@ async def ping():
     return {"ping": "pong", "engine": "IPED Mock Engine", "status": "idle"}
 
 
+@app.get("/health")
+async def health():
+    return {"status": "ok", "api": "v1"}
+
+
+@app.get("/v2/health")
+async def v2_health():
+    return {"status": "ok", "api": "v2"}
+
+
 @app.get("/sources")
 async def get_sources():
     return [

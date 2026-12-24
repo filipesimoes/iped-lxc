@@ -11,6 +11,19 @@ from app.redis_state import set_job_status, set_session
 
 logger = logging.getLogger(__name__)
 
+
+def _extract_iped_error_message(resp: httpx.Response) -> str:
+    try:
+        payload = resp.json()
+        if isinstance(payload, dict):
+            message = payload.get("message") or payload.get("error")
+            if message:
+                return str(message)
+    except ValueError:
+        pass
+    return "Unauthorized"
+
+
 @celery_app.task(name="app.tasks.provision_container_task", bind=True)
 def provision_container_task(self, job_id: str, vmid: int, proxmox_node: str, proxmox_bridge: str, iped_api_key: str) -> str:
     logger.info(f"Starting provisioning for job {job_id}, VMID: {vmid} on node {proxmox_node} using bridge {proxmox_bridge}")
@@ -45,7 +58,7 @@ def provision_container_task(self, job_id: str, vmid: int, proxmox_node: str, pr
                 with httpx.Client(timeout=3.0) as http_client:
                     headers = {}
                     if iped_api_key:
-                        headers["X-API-Key"] = iped_api_key
+                        headers["Authorization"] = f"Bearer {iped_api_key}"
                     
                     # Query the /sources endpoint to check API availability
                     resp = http_client.get(f"{iped_url}/sources", headers=headers)
@@ -54,6 +67,11 @@ def provision_container_task(self, job_id: str, vmid: int, proxmox_node: str, pr
                         logger.info("IPED API returned 200 OK. Container is healthy.")
                         is_healthy = True
                         break
+                    if resp.status_code == 401:
+                        detail = _extract_iped_error_message(resp)
+                        raise PermissionError(
+                            f"IPED API rejected authentication (401 Unauthorized): {detail}"
+                        )
             except (httpx.HTTPError, ConnectionError) as e:
                 logger.debug(f"IPED API not ready yet: {e}")
                 
@@ -90,10 +108,16 @@ def provision_container_task(self, job_id: str, vmid: int, proxmox_node: str, pr
         return token    
         
     except Exception as e:
-        error_msg = (
-            f"Failed to provision container for job '{job_id}' (VMID: {vmid}, "
-            f"Node: '{node}')."
-        )
+        if isinstance(e, PermissionError):
+            error_msg = (
+                f"Failed to provision container for job '{job_id}' (VMID: {vmid}, "
+                f"Node: '{node}'): {e}"
+            )
+        else:
+            error_msg = (
+                f"Failed to provision container for job '{job_id}' (VMID: {vmid}, "
+                f"Node: '{node}')."
+            )
         set_job_status(job_id, "Failed", error=error_msg)
         logger.error(error_msg)
         logger.error(f"Stacktrace: {traceback.format_exc()}")
