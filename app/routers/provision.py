@@ -8,7 +8,15 @@ from sse_starlette.sse import EventSourceResponse
 import redis.asyncio as aioredis
 from app.config import settings
 from app.schemas import InstanceStart, JobStatusResponse
-from app.redis_state import get_job_status, get_session, delete_session, set_job_status
+from app.redis_state import (
+    acquire_vmid_provisioning_job,
+    delete_job_status,
+    delete_session,
+    get_job_status,
+    get_session,
+    release_vmid_provisioning_job,
+    set_job_status,
+)
 from app.tasks import provision_container_task, destroy_container_task
 
 logger = logging.getLogger(__name__)
@@ -21,26 +29,59 @@ async def start_instance(payload: InstanceStart):
     """
     Starts a pre-configured IPED container instance.
     Starts an asynchronous provisioning Celery task.
-    Returns a Job ID immediately.
+    Returns a Job ID immediately, deduplicating concurrent requests for the same VMID
+    while a provisioning job is already Pending or Starting.
     """
-    job_id = str(uuid.uuid4())
-    logger.info(f"Received request to start container with VMID: {payload.vmid}. Generated job_id: {job_id}")
-    
-    # Save initial status
-    set_job_status(job_id, "Pending", vmid=payload.vmid)
-    
-    # Spawn Celery Task
-    provision_container_task.delay(
-        job_id,
-        payload.vmid,
-        payload.proxmox_node,
-        payload.proxmox_bridge,
-        payload.iped_api_key
-    )
-    
-    return JobStatusResponse(
-        job_id=job_id,
-        status="Pending"
+    for _ in range(2):
+        job_id = str(uuid.uuid4())
+        # Save initial status before acquiring lock so concurrent callers never read a missing job
+        set_job_status(job_id, "Pending", vmid=payload.vmid)
+
+        existing_job_id = acquire_vmid_provisioning_job(payload.vmid, job_id)
+        if existing_job_id is None:
+            logger.info(f"Received request to start container with VMID: {payload.vmid}. Generated job_id: {job_id}")
+            try:
+                # Spawn Celery Task
+                provision_container_task.delay(
+                    job_id,
+                    payload.vmid,
+                    payload.proxmox_node,
+                    payload.proxmox_bridge,
+                    payload.iped_api_key
+                )
+            except Exception as exc:
+                release_vmid_provisioning_job(payload.vmid, job_id)
+                set_job_status(
+                    job_id,
+                    "Failed",
+                    error=f"Failed to enqueue provisioning task: {exc}",
+                    vmid=payload.vmid,
+                )
+                raise
+
+            return JobStatusResponse(
+                job_id=job_id,
+                status="Pending",
+                vmid=payload.vmid,
+            )
+
+        # Lost the lock race — discard unused job entry
+        delete_job_status(job_id)
+        existing_job = get_job_status(existing_job_id)
+        if existing_job and existing_job.get("status") in ("Pending", "Starting"):
+            logger.info(
+                f"Deduplicated start request for VMID {payload.vmid}: "
+                f"reusing active job_id={existing_job_id} (status={existing_job.get('status')})"
+            )
+            existing_job.pop("lxc_ip", None)
+            return JobStatusResponse(**existing_job)
+
+        # Stale lock (job missing or already terminal) — clean up and retry once
+        release_vmid_provisioning_job(payload.vmid, existing_job_id)
+
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail=f"Provisioning lock contention for VMID {payload.vmid}. Please retry.",
     )
 
 

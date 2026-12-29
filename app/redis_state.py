@@ -142,6 +142,52 @@ def get_job_status(job_id: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def delete_job_status(job_id: str) -> None:
+    client = get_redis_client()
+    client.delete(f"job:{job_id}")
+
+
+# Provisioning Deduplication Lock (per VMID)
+PROVISION_LOCK_TTL = 360  # 6 min (> 300s poll_timeout in provision_container_task)
+
+_RELEASE_LOCK_LUA = """
+if redis.call("get", KEYS[1]) == ARGV[1] then
+    return redis.call("del", KEYS[1])
+else
+    return 0
+end
+"""
+
+
+def acquire_vmid_provisioning_job(
+    vmid: int,
+    job_id: str,
+    ttl: int = PROVISION_LOCK_TTL,
+) -> Optional[str]:
+    """
+    Atomically binds `vmid` to `job_id` if no provisioning job is currently active.
+    Returns:
+      - None if `job_id` acquired the lock.
+      - The existing `job_id` string if another job already holds the lock.
+    """
+    client = get_redis_client()
+    lock_key = f"vmid_provisioning_job:{vmid}"
+    acquired = client.set(lock_key, job_id, nx=True, ex=ttl)
+    if acquired:
+        return None
+    return client.get(lock_key)
+
+
+def release_vmid_provisioning_job(vmid: int, job_id: str) -> bool:
+    """
+    Atomically releases `vmid_provisioning_job:{vmid}` only if it still points to `job_id`.
+    """
+    client = get_redis_client()
+    lock_key = f"vmid_provisioning_job:{vmid}"
+    released = client.eval(_RELEASE_LOCK_LUA, 1, lock_key, job_id)
+    return bool(released)
+
+
 # Background Keyspace Event Listener
 class RedisExpiredListener(threading.Thread):
     def __init__(self):

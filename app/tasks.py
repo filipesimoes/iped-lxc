@@ -7,7 +7,7 @@ import httpx
 from app.celery_app import celery_app
 from app.config import settings
 from app.proxmox_client import get_proxmox_client
-from app.redis_state import set_job_status, set_session
+from app.redis_state import release_vmid_provisioning_job, set_job_status, set_session
 
 logger = logging.getLogger(__name__)
 
@@ -140,6 +140,13 @@ def provision_container_task(self, job_id: str, vmid: int, proxmox_node: str, pr
                 logger.warning(f"Error checking/stopping failed container {vmid}: {stop_err}")
                 
         raise e
+    finally:
+        try:
+            release_vmid_provisioning_job(vmid, job_id)
+        except Exception as release_err:
+            logger.warning(
+                f"Failed to release provisioning lock for VMID {vmid} (job {job_id}): {release_err}"
+            )
 
 
 @celery_app.task(name="app.tasks.destroy_container_task")
