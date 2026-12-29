@@ -224,3 +224,161 @@ class ApiError(BaseModel):
     path: Optional[str] = None
 
 
+# --- IPED Web API v2 (Phase 2) Schemas ---
+
+class FacetRange(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    label: Optional[str] = Field(default=None, description="Optional human-readable label for the range bucket")
+    min: Optional[Any] = Field(default=None, description="Lower bound of the range (numeric or ISO date)")
+    max: Optional[Any] = Field(default=None, description="Upper bound of the range (numeric or ISO date)")
+    includeMin: Optional[bool] = Field(default=None, description="Whether lower bound is inclusive (default true)")
+    includeMax: Optional[bool] = Field(default=None, description="Whether upper bound is inclusive (default false)")
+
+
+class FacetSpec(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    field: str = Field(
+        ...,
+        description="Target DocValues field name or virtual field ('bookmarks', 'selected')"
+    )
+    limit: Optional[int] = Field(
+        default=None,
+        description="Maximum number of buckets to return (default 50, max 10000)"
+    )
+    sort: Optional[str] = Field(
+        default=None,
+        description="Bucket sort order: 'count' (default, descending) or 'value' (ascending)"
+    )
+    scale: Optional[str] = Field(
+        default=None,
+        description="Optional auto-bucketing scale for numeric fields without explicit ranges: 'linear' or 'log'"
+    )
+    ranges: Optional[List[FacetRange]] = Field(
+        default=None,
+        description="Explicit range buckets [min, max) by default"
+    )
+
+
+class FacetsV2Request(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    query: Optional[str] = Field(
+        default=None,
+        description="Lucene/IPED query syntax (empty matches all items)"
+    )
+    filters: Optional[List[SearchFilter]] = Field(
+        default=None,
+        description="Optional structured filter clauses combined as BooleanClause.Occur.FILTER"
+    )
+    sources: Optional[List[str]] = Field(
+        default=None,
+        description="Optional list of sourceIDs to restrict facet computation"
+    )
+    facets: List[FacetSpec] = Field(
+        ...,
+        description="List of facet specifications to aggregate via DocValues"
+    )
+
+
+class FacetBucket(BaseModel):
+    value: Any
+    label: Optional[str] = None
+    count: int
+    min: Optional[Any] = None
+    max: Optional[Any] = None
+
+
+class FacetsV2Response(BaseModel):
+    total: int
+    facets: Dict[str, List[FacetBucket]]
+
+
+class ParentDocV2Response(BaseModel):
+    source: str
+    id: int
+    parentId: Optional[int] = None
+    parent: Optional[HitV2] = None
+
+
+class AncestorsV2Response(BaseModel):
+    source: str
+    id: int
+    ancestors: List[HitV2]
+
+
+class TextPageV2Response(BaseModel):
+    source: str
+    id: int
+    offset: int
+    length: int
+    totalChars: int
+    hasMore: bool
+    text: str
+
+
+class BookmarkInfoV2(BaseModel):
+    name: str
+    count: int
+    countsBySource: Dict[str, int]
+    comment: Optional[str] = None
+    inReport: bool = False
+    color: Optional[str] = None
+
+
+class BookmarksListV2Response(BaseModel):
+    totalBookmarks: int
+    totalSelected: int
+    bookmarks: List[BookmarkInfoV2]
+
+
+class BookmarkCreateV2Request(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    comment: Optional[str] = Field(default=None, description="Optional comment for the new bookmark")
+    inReport: Optional[bool] = Field(default=None, description="Whether bookmark items should be included in reports")
+    sources: Optional[List[str]] = Field(
+        default=None,
+        description="Optional list of sourceIDs where the bookmark should be created (defaults to all loaded sources)"
+    )
+
+
+class BookmarkCommentV2Request(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    comment: Optional[str] = Field(default=None, description="Updated bookmark comment")
+
+
+class BookmarkItemsV2Request(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    docs: List[DocRef] = Field(..., description="List of {source, id} document references to mutate")
+    action: str = Field(..., description="Mutation action: 'add' or 'remove'")
+
+
+class BookmarkApplyQueryV2Request(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    query: Optional[str] = Field(default=None, description="Lucene/IPED query matching target items")
+    filters: Optional[List[SearchFilter]] = Field(
+        default=None,
+        description="Optional structured filter clauses"
+    )
+    sources: Optional[List[str]] = Field(
+        default=None,
+        description="Optional list of sourceIDs to restrict bulk bookmark mutation"
+    )
+    action: str = Field(..., description="Mutation action: 'add' or 'remove'")
+
+
+class BookmarkMutationV2Response(BaseModel):
+    name: str
+    action: str
+    matched: int
+    modified: int
+    count: int
+    countsBySource: Dict[str, int]
+
+
+

@@ -149,12 +149,31 @@ sudo ./setup_wrapper_lxc.sh
 All proxy routes automatically validate the session token, refresh the sliding TTL, strip external auth headers, and inject `Authorization: Bearer <iped_api_key>` (except public health endpoints).
 
 **IPED Web API v2 (Recommended):**
-- `GET /proxy/{token}/v2/health`: Service health and runtime status (public).
-- `POST /proxy/{token}/v2/search`: Paginated top-K search with structured filters, sorting, cursor pagination, and selective field projection.
-- `POST /proxy/{token}/v2/docs`: Multi-case batch document retrieval with DocValues-first field projection.
-- `GET /proxy/{token}/v2/schema/fields`: Consolidated field schema discovery (`?sourceID=`).
-- `GET /proxy/{token}/v2/categories/tree`: Hierarchical category tree with precomputed item counts (`?sourceID=`).
-- `GET /proxy/{token}/v2/stats`: Aggregated case statistics and top leaf categories (`?topCategories=10`).
+- **Health, Search, Batch & Facets:**
+  - `GET /proxy/{token}/v2/health`: Service health and runtime status (public).
+  - `POST /proxy/{token}/v2/search`: Paginated top-K search with structured filters, sorting, cursor pagination, and selective field projection.
+  - `POST /proxy/{token}/v2/docs`: Multi-case batch document retrieval with DocValues-first field projection.
+  - `POST /proxy/{token}/v2/facets`: DocValues facet counts, virtual fields (`bookmarks`, `selected`), and numeric/date ranges (allowed in `--read-only`).
+  - `GET /proxy/{token}/v2/schema/fields`: Consolidated field schema discovery (`?sourceID=`).
+  - `GET /proxy/{token}/v2/categories/tree`: Hierarchical category tree with precomputed item counts (`?sourceID=`).
+  - `GET /proxy/{token}/v2/stats`: Aggregated case statistics and top leaf categories (`?topCategories=10`).
+- **Document Relations & Links:**
+  - `GET /proxy/{token}/v2/sources/{sourceID}/docs/{doc_id}/children`: Paginated direct children (`PARENTID:<id>`).
+  - `GET /proxy/{token}/v2/sources/{sourceID}/docs/{doc_id}/parent`: Immediate parent via `PARENTID` DocValues.
+  - `GET /proxy/{token}/v2/sources/{sourceID}/docs/{doc_id}/ancestors`: Bottom-up ancestor chain (`[parent, ..., root]`).
+  - `GET /proxy/{token}/v2/sources/{sourceID}/docs/{doc_id}/duplicates`: Cross-case items sharing the same `hash` (`?sources=`).
+  - `GET /proxy/{token}/v2/sources/{sourceID}/docs/{doc_id}/references`: Items referenced by the document (`?sources=`).
+  - `GET /proxy/{token}/v2/sources/{sourceID}/docs/{doc_id}/referenced-by`: Items referencing the document (`?sources=`).
+- **Paginated Text & Sandboxed Previews:**
+  - `GET /proxy/{token}/v2/sources/{sourceID}/docs/{doc_id}/text`: Disk-LRU-cached paginated text (`?offset=0&length=32768`) with `Accept: application/json` or `Accept: text/plain` (`X-Total-Chars`, `X-Text-Offset`, `X-Text-Length`, `X-Has-More`).
+  - `GET /proxy/{token}/v2/sources/{sourceID}/docs/{doc_id}/preview`: Pre-generated preview (`iped/view` or read-only H2 `previews.mv.db`) preserving IPED's anti-XSS CSP headers.
+- **Bookmarks v2 (mutating routes return `403 Forbidden` when IPED runs with `--read-only`):**
+  - `GET /proxy/{token}/v2/bookmarks`: List bookmarks with global/per-source counts, comments, `inReport`, and `color`.
+  - `POST /proxy/{token}/v2/bookmarks/{name}`: Create bookmark (`201 Created`).
+  - `DELETE /proxy/{token}/v2/bookmarks/{name}`: Delete bookmark from all sources (`204 No Content`).
+  - `PUT /proxy/{token}/v2/bookmarks/{name}/comment`: Update bookmark comment.
+  - `PUT /proxy/{token}/v2/bookmarks/{name}/items`: Add/remove explicit batch of documents.
+  - `POST /proxy/{token}/v2/bookmarks/{name}/apply-query`: Bulk add/remove bookmark for all items matching a query.
 
 **IPED Web API v1 (Backward Compatibility & Media Streaming):**
 - `GET /proxy/{token}/health`: Health check alias (public).

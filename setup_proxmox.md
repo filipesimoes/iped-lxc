@@ -70,13 +70,18 @@ if [ ! -f "$CONFIG_FILE" ]; then
     exit 1
 fi
 
-exec java -jar /opt/IPED/iped/iped-4.4.0-forked-1.4.0/lib/iped-webapi.jar \
+exec java -jar /opt/IPED/iped/iped-4.4.0-forked-1.5.0/lib/iped-webapi.jar \
   --ip=127.0.0.1 \
   --port=8080 \
   --sources="file://${CONFIG_FILE}" \
   --api-token="${IPED_API_TOKEN}" \
-  --read-only
+  --read-only \
+  --text-cache-dir=/var/cache/iped-text \
+  --text-cache-max-mb=512 \
+  --text-parse-timeout-sec=60
 ```
+
+> **Note (Phase 2 CLI flags):** `--text-cache-dir` (defaults to an ephemeral temp dir), `--text-cache-max-mb` (default `512`), and `--text-parse-timeout-sec` (default `60`) control the disk LRU cache and per-document timeout for `GET /v2/sources/{sourceID}/docs/{id}/text`. Remove `--read-only` if you want to allow Bookmark v2 write operations (`POST`/`PUT`/`DELETE /v2/bookmarks/...`).
 ```bash
 chmod +x /opt/IPED/iped/start-iped.sh
 ```
