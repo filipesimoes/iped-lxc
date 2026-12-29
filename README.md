@@ -148,6 +148,14 @@ sudo ./setup_wrapper_lxc.sh
 ### 🔄 Reverse Proxy Routing (`/proxy/{token}`)
 All proxy routes automatically validate the session token, refresh the sliding TTL, strip external auth headers, and inject `Authorization: Bearer <iped_api_key>` (except public health endpoints).
 
+**MCP (Model Context Protocol — Streamable HTTP):**
+- `POST /proxy/{token}/mcp`: Stateless JSON-RPC 2.0 endpoint forwarded verbatim to IPED's native `/mcp` server (supports single messages and batch arrays, `initialize`, `notifications/*`, `ping`, `tools/*`, `resources/*`, `prompts/*`).
+  - Preserves HTTP status semantics: `200 OK` (including JSON-RPC errors `-32700`..`-32603` and `result.isError: true`), `202 Accepted` (empty body for notifications / notification-only batches), `401 Unauthorized`, and `403 Forbidden`.
+  - Sets `Cache-Control: no-store` on `POST` responses, forwards `Accept`, `MCP-Protocol-Version`, and `Mcp-Session-Id`, and exposes `MCP-Protocol-Version` and `Mcp-Session-Id` via CORS.
+  - Accepts `X-API-Key: <API_KEY>` (primary) or `Authorization: Bearer <API_KEY>` (fallback scoped to `/mcp`) at the proxy edge; read-only enforcement is delegated to IPED's native `--read-only` flag.
+- `GET /proxy/{token}/mcp` & `DELETE /proxy/{token}/mcp`: Forwarded transparently to IPED (`405 Method Not Allowed` with `Allow: POST` for IPED's stateless MCP server).
+- `OPTIONS /proxy/{token}/mcp`: CORS preflight / options support.
+
 **IPED Web API v2 (Recommended):**
 - **Health, Search, Batch & Facets:**
   - `GET /proxy/{token}/v2/health`: Service health and runtime status (public).

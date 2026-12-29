@@ -1,4 +1,5 @@
 import logging
+import time
 from typing import List, Optional
 from urllib.parse import quote
 from fastapi import APIRouter, Body, HTTPException, Request, status, Path, Query
@@ -6,6 +7,11 @@ from fastapi.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
 import httpx
 from app.config import settings
+from app.mcp_proxy import (
+    extract_mcp_request_metadata,
+    extract_mcp_response_metadata,
+    format_mcp_audit_log,
+)
 from app.redis_state import get_session, refresh_session
 from app.schemas import (
     AncestorsV2Response,
@@ -178,6 +184,186 @@ async def _forward_request(
         media_type=proxy_response.headers.get("content-type"),
         background=BackgroundTask(proxy_response.aclose),
     )
+
+
+async def _forward_mcp_request(
+    token: str,
+    request: Request,
+) -> Response:
+    """
+    Proxies MCP Streamable HTTP requests (/mcp) to the target LXC container's
+    native IPED MCP server, preserving HTTP status semantics (200, 202, 405,
+    401, 403), MCP headers, and raw JSON-RPC payloads while recording safe
+    structured audit logs.
+    """
+    start_time = time.perf_counter()
+
+    # 1. Validate session token
+    session = get_session(token)
+    if not session:
+        logger.warning("Unauthorized MCP proxy attempt with invalid/expired session token.")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session has expired or token is invalid."
+        )
+
+    # 2. Refresh the TTL on proxy access (sliding window timeout)
+    refresh_session(token)
+
+    lxc_ip = session.get("lxc_ip")
+    if not lxc_ip:
+        logger.error("Session data corrupted: lxc_ip is missing for MCP request (vmid=%s).", session.get("vmid"))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Session configuration error: LXC IP is missing."
+        )
+
+    # 3. Formulate destination URL
+    query_string = request.url.query
+    destination_url = f"http://{lxc_ip}:{settings.IPED_API_PORT}/mcp"
+    if query_string:
+        destination_url = f"{destination_url}?{query_string}"
+
+    # 4. Forward safe headers (Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id, etc.)
+    # Strip host, content-length, x-api-key, and external authorization
+    headers = {
+        k: v for k, v in request.headers.items()
+        if k.lower() not in EXCLUDED_REQUEST_HEADERS
+    }
+    iped_api_key = session.get("iped_api_key")
+    if request.method.upper() != "OPTIONS" and iped_api_key:
+        headers["Authorization"] = f"Bearer {iped_api_key}"
+
+    # 5. Read raw request body verbatim (no Pydantic parsing so malformed JSON reaches IPED for -32700)
+    body = await request.body()
+    req_meta = extract_mcp_request_metadata(body) if request.method.upper() == "POST" else {}
+
+    # 6. Build and send upstream request
+    proxy_request = http_client.build_request(
+        method=request.method,
+        url=destination_url,
+        headers=headers,
+        content=body,
+    )
+
+    try:
+        proxy_response = await http_client.send(proxy_request, stream=True)
+    except httpx.ConnectError as e:
+        logger.error("LXC IPED container at %s is unreachable for MCP: %s", lxc_ip, e)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Container is unreachable. The IPED API instance may be starting or offline."
+        )
+    except httpx.TimeoutException as e:
+        logger.error("Timeout forwarding MCP request to LXC IPED container at %s: %s", lxc_ip, e)
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="Gateway Timeout: Upstream IPED API did not respond in time."
+        )
+    except Exception as e:
+        logger.error("Error forwarding MCP request to container: %s", e)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Bad Gateway: Failed to forward request. {e}"
+        )
+
+    # 7. Preserve response headers (Content-Type, MCP-Protocol-Version, Allow, etc.)
+    response_headers = {
+        k: v for k, v in proxy_response.headers.items()
+        if k.lower() not in {"content-length", "connection", "transfer-encoding"}
+    }
+    if request.method.upper() == "POST":
+        # Never cache POST /mcp responses
+        response_headers = {
+            k: v for k, v in response_headers.items()
+            if k.lower() != "cache-control"
+        }
+        response_headers["Cache-Control"] = "no-store"
+
+    status_code = proxy_response.status_code
+
+    # 8. Handle 202 Accepted (and 204 No Content) with empty body — never attempt JSON parse
+    if status_code in (status.HTTP_202_ACCEPTED, status.HTTP_204_NO_CONTENT):
+        await proxy_response.aclose()
+        latency_ms = (time.perf_counter() - start_time) * 1000.0
+        resp_meta = extract_mcp_response_metadata(status_code, b"")
+        logger.info(
+            format_mcp_audit_log(
+                vmid=session.get("vmid"),
+                http_method=request.method,
+                status_code=status_code,
+                latency_ms=latency_ms,
+                req_meta=req_meta,
+                resp_meta=resp_meta,
+            )
+        )
+        return Response(
+            status_code=status_code,
+            headers=response_headers,
+        )
+
+    body_bytes = await proxy_response.aread()
+    await proxy_response.aclose()
+    latency_ms = (time.perf_counter() - start_time) * 1000.0
+
+    # 9. Preserve 401 Unauthorized cleanly without leaking credentials
+    if status_code == status.HTTP_401_UNAUTHORIZED:
+        if not any(k.lower() == "www-authenticate" for k in response_headers):
+            response_headers["WWW-Authenticate"] = "Bearer"
+        logger.warning(
+            "Upstream IPED MCP returned 401 Unauthorized for %s /mcp (vmid=%s, latency_ms=%.1f).",
+            request.method,
+            session.get("vmid"),
+            latency_ms,
+        )
+        return Response(
+            content=body_bytes,
+            status_code=status_code,
+            headers=response_headers,
+            media_type=proxy_response.headers.get("content-type"),
+        )
+
+    # 10. Log safe structured audit metadata and return raw response verbatim
+    resp_meta = extract_mcp_response_metadata(status_code, body_bytes)
+    logger.info(
+        format_mcp_audit_log(
+            vmid=session.get("vmid"),
+            http_method=request.method,
+            status_code=status_code,
+            latency_ms=latency_ms,
+            req_meta=req_meta,
+            resp_meta=resp_meta,
+        )
+    )
+    return Response(
+        content=body_bytes,
+        status_code=status_code,
+        headers=response_headers,
+        media_type=proxy_response.headers.get("content-type"),
+    )
+
+
+@router.api_route(
+    "/{token}/mcp",
+    methods=["POST", "GET", "DELETE", "OPTIONS"],
+    summary="IPED Native MCP Server (Streamable HTTP)",
+    responses={
+        200: {"description": "JSON-RPC 2.0 response (including protocol errors and tool isError results)"},
+        202: {"description": "Accepted (empty body for JSON-RPC notifications or notification-only batches)"},
+        401: {"description": "Unauthorized"},
+        403: {"description": "Forbidden"},
+        405: {"description": "Method Not Allowed (Allow: POST for stateless MCP server)"},
+    },
+)
+async def proxy_mcp(
+    request: Request,
+    token: str = Path(..., description="The session token for the container instance"),
+):
+    """
+    Transparent MCP Streamable HTTP endpoint forwarding JSON-RPC 2.0 requests
+    directly to IPED's native stateless `/mcp` server.
+    """
+    return await _forward_mcp_request(token, request)
 
 
 @router.get("/{token}/health", summary="Check IPED API v1 health")
